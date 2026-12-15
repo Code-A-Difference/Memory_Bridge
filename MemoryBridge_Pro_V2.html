@@ -13,6 +13,12 @@ input,textarea,select{width:100%;padding:10px;margin:4px 0;background:#0f172a;co
 button{padding:10px 12px;border:none;border-radius:8px;background:#60a5fa;font-weight:bold;cursor:pointer}
 .memory{border-left:4px solid #60a5fa}
 .calendar{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.notice{border-left:4px solid #fbbf24}
+#due .card{border:2px solid #fbbf24}
+#msg{min-height:1.5em;margin:10px 0 0}
+#msg.bad{color:#fca5a5;font-weight:bold}
+.card h3,.card p{overflow-wrap:anywhere}
+:focus-visible{outline:3px solid #fbbf24;outline-offset:2px}
 .day{background:#0f172a;padding:10px;min-height:70px;border-radius:6px;font-size:12px}
 </style>
 </head>
@@ -20,31 +26,36 @@ button{padding:10px 12px;border:none;border-radius:8px;background:#60a5fa;font-w
 <div class="container">
 <h1>🧠 MemoryBridge Pro V2</h1>
 
+<div class="card notice" role="note"><b>Reminders only work while this page is open.</b> Do not rely on them for medicine. If you close the page, or your device sleeps or turns off, they will not go off. Use a phone alarm, a pill organiser or another person for anything important.</div>
+
+<div id="due" role="alert"></div>
+
 <div class="grid">
 <div class="card"><h3 id="total">0</h3>Total Memories</div>
-<div class="card"><h3 id="meds">0</h3>Medication Reminders</div>
+<div class="card"><h3 id="meds">0</h3>Medication Entries</div>
 <div class="card"><h3 id="today">0</h3>Today's Events</div>
 <div class="card"><h3 id="review">0</h3>Daily Review Items</div>
 </div>
 
 <div class="card">
 <h2>Add Entry</h2>
-<input id="title" placeholder="Title">
-<textarea id="note" placeholder="Details"></textarea>
+<input id="title" aria-label="Title" placeholder="Title">
+<textarea id="note" aria-label="Details" placeholder="Details"></textarea>
 <div class="grid">
-<input id="date" type="datetime-local">
-<select id="type">
+<input id="date" aria-label="Date and time" type="datetime-local">
+<select id="type" aria-label="Type of entry">
 <option>Memory</option>
 <option>Medication</option>
 <option>Appointment</option>
 <option>Task</option>
 </select>
 </div>
-<label><input type="checkbox" id="recurring"> Daily Recurring Reminder</label><br><br>
-<input id="photo" type="file" accept="image/*">
+<label><input type="checkbox" id="recurring"> Remind me every day at this time (while this page is open)</label><br><br>
+<input id="photo" aria-label="Photo (optional)" type="file" accept="image/*">
 <br><br>
 <button onclick="add()">Save</button>
 <button onclick="voice()">🎤 Voice</button>
+<p id="msg" role="status"></p>
 </div>
 
 <div class="card">
@@ -66,21 +77,53 @@ button{padding:10px 12px;border:none;border-radius:8px;background:#60a5fa;font-w
 <script>
 let data=JSON.parse(localStorage.getItem("mbv2")||"[]");
 
-if(Notification.permission!=="granted"){
-Notification.requestPermission();
-}
+// Some browsers (such as a normal iPhone Safari tab) have no Notification at all.
+const canNotify="Notification" in window;
 
 function save(){
 localStorage.setItem("mbv2",JSON.stringify(data));
 }
 
+function say(text,bad){
+msg.textContent=text;
+msg.className=bad?"bad":"";
+}
+
 function add(){
+if(recurring.checked && !date.value){
+say("Choose a date and time first, so the daily reminder knows when to go off.",true);
+date.focus();
+return;
+}
+if(date.value && canNotify && Notification.permission==="default"){
+try{Notification.requestPermission();}catch(e){}
+}
 let file=document.getElementById('photo').files[0];
-if(file){
-let r=new FileReader();
-r.onload=()=>finishAdd(r.result);
-r.readAsDataURL(file);
-}else finishAdd("");
+if(file)shrink(file,finishAdd);
+else finishAdd("");
+}
+
+// Photos are made smaller so they fit in the browser's small storage space.
+function shrink(file,done){
+let url=URL.createObjectURL(file);
+let pic=new Image();
+pic.onload=()=>{
+let k=Math.min(1,800/Math.max(pic.naturalWidth,pic.naturalHeight));
+let c=document.createElement("canvas");
+c.width=Math.max(1,Math.round(pic.naturalWidth*k));
+c.height=Math.max(1,Math.round(pic.naturalHeight*k));
+let g=c.getContext("2d");
+g.fillStyle="#fff";
+g.fillRect(0,0,c.width,c.height);
+g.drawImage(pic,0,0,c.width,c.height);
+URL.revokeObjectURL(url);
+done(c.toDataURL("image/jpeg",0.7));
+};
+pic.onerror=()=>{
+URL.revokeObjectURL(url);
+say("Not saved. That photo could not be opened. Choose a different photo, or save without one.",true);
+};
+pic.src=url;
 }
 
 function finishAdd(img){
@@ -91,35 +134,67 @@ note:note.value,
 date:date.value,
 type:type.value,
 recurring:recurring.checked,
+notified:Date.now(), // only remind about times after this was saved
 image:img
 });
+try{
 save();
+}catch(e){
+data.shift();
+say(img?"Not saved. This browser's storage is full. Try again without the photo.":"Not saved. This browser's storage is full or turned off. Please write this down somewhere else.",true);
+return;
+}
+say("Saved on this device.");
 render();
+}
+
+// Does this entry happen on the given day? Daily ones happen every day from their start date.
+function occursOn(x,day){
+if(!x.date)return false;
+let d=new Date(x.date);
+if(d.toDateString()===day.toDateString())return true;
+return !!x.recurring && d<day;
 }
 
 function render(){
 total.textContent=data.length;
 meds.textContent=data.filter(x=>x.type==="Medication").length;
 
-let todayStr=new Date().toDateString();
-today.textContent=data.filter(x=>x.date && new Date(x.date).toDateString()===todayStr).length;
+today.textContent=data.filter(x=>occursOn(x,new Date())).length;
 review.textContent=Math.min(5,data.length);
 
-daily.innerHTML=data.slice(0,5).map(x=>
-`<div>📌 <b>${x.title}</b>: ${summary(x.note)}</div>`).join("");
+daily.replaceChildren(...data.slice(0,5).map(x=>{
+let row=document.createElement("div");
+row.append("📌 ",el("b",x.title),": "+summary(x.note));
+return row;
+}));
 
-timeline.innerHTML=data.map(x=>`
-<div class="card memory">
-<h3>${x.title}</h3>
-<div>${x.type}</div>
-<div>${x.date||""}</div>
-<p>${x.note}</p>
-${x.image?`<img src="${x.image}" style="max-width:200px;border-radius:8px">`:""}
-<button onclick='speak(${JSON.stringify("Reminder "+x.title+". "+x.note)})'>Read</button>
-</div>`).join("");
+timeline.replaceChildren(...data.map(x=>{
+let card=document.createElement("div");
+card.className="card memory";
+card.append(el("h3",x.title),el("div",x.type),el("div",(x.date||"")+(x.recurring&&x.date?" (every day)":"")),el("p",x.note));
+if(x.image){
+let pic=el("img","");
+pic.src=x.image;
+pic.alt="Photo for "+x.title;
+pic.style.cssText="max-width:200px;border-radius:8px";
+card.append(pic," ");
+}
+let b=el("button","Read");
+b.setAttribute("aria-label","Read "+x.title+" aloud");
+b.onclick=()=>speak("Reminder "+x.title+". "+x.note);
+card.append(b);
+return card;
+}));
 
 renderCalendar();
 checkNotifications();
+}
+
+function el(tag,text){
+let n=document.createElement(tag);
+n.textContent=text;
+return n;
 }
 
 function summary(t){
@@ -132,22 +207,51 @@ let y=now.getFullYear(),m=now.getMonth();
 let days=new Date(y,m+1,0).getDate();
 let html="";
 for(let i=1;i<=days;i++){
-let count=data.filter(x=>x.date && new Date(x.date).getDate()===i && new Date(x.date).getMonth()===m).length;
+let count=data.filter(x=>occursOn(x,new Date(y,m,i,23,59,59))).length;
 html+=`<div class="day"><b>${i}</b><br>${count?count+" events":""}</div>`;
 }
 calendar.innerHTML=html;
 }
 
-function checkNotifications(){
-data.forEach(x=>{
-if(!x.date)return;
-let diff=new Date(x.date)-new Date();
-if(diff>0 && diff<60000){
-setTimeout(()=>{
-new Notification(x.title,{body:x.note});
-},diff);
+// The most recent time this entry was due, or null if it has not been due yet.
+function lastDue(x,now){
+if(!x.date)return null;
+let start=new Date(x.date);
+if(isNaN(start)||start>now)return null;
+if(!x.recurring)return start;
+let d=new Date(now);
+d.setHours(start.getHours(),start.getMinutes(),0,0);
+if(d>now)d.setDate(d.getDate()-1);
+return d<start?start:d;
 }
+
+// Runs every 15 seconds while the page is open. Anything due in the last 12 hours
+// that has not been shown yet is shown once, even if the page was closed at the time.
+function checkNotifications(){
+let now=new Date(),changed=false;
+data.forEach(x=>{
+let d=lastDue(x,now);
+if(!d||now-d>12*3600000||d.getTime()<=(x.notified||0))return;
+x.notified=d.getTime();
+changed=true;
+showDue(x,d);
 });
+if(changed){try{save();}catch(e){}}
+}
+
+function showDue(x,d){
+let time=d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+let card=document.createElement("div");
+card.className="card";
+card.append(el("h3","⏰ "+(x.title||"Reminder")),el("p","Due at "+time),el("p",x.note));
+let b=el("button","Close reminder");
+b.onclick=()=>card.remove();
+card.append(b);
+due.append(card);
+if(canNotify && Notification.permission==="granted"){
+// Android only allows this from installed apps, so the card above is the main reminder.
+try{new Notification(x.title,{body:"Due at "+time+"\n"+x.note});}catch(e){}
+}
 }
 
 function speak(t){
@@ -163,6 +267,8 @@ r.onresult=e=>note.value+=" "+e.results[0][0].transcript;
 }
 
 render();
+setInterval(checkNotifications,15000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkNotifications();});
 </script>
 </body>
 </html>
